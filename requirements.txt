@@ -1,0 +1,9 @@
+pandas
+matplotlib
+geopandas
+folium
+pyogrio
+jupyter
+onc
+python-dotenv
+openpyxl
