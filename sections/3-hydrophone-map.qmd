@@ -6,7 +6,7 @@ execute:
 
 
 # Map of all hydrophone deployments
-*Click a site for devices, deployment dates, and status. Deployed sites are shown; use the toggle to reveal inactive sites.*
+*Overlapping sites gather into one marker and open like a flower. Click a site for devices, deployment dates, and status. Deployed sites are shown; use the toggle to reveal inactive sites.*
 
 
 ```{python}
@@ -117,7 +117,7 @@ ojs_define(
 L = require("leaflet@1.9.4")
 html`<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">`
 
-container = html`<div style="height: 600px; border-radius: 10px; border: 1px solid #ddd;"></div>`
+container = html`<div class="hydro-map" style="height: 600px; border-radius: 10px; border: 1px solid #ddd;"></div>`
 yield container;
 
 {
@@ -213,10 +213,265 @@ yield container;
     return `<p class="hydro-popup-heading hydro-popup-previous">Previous deployments</p><table class="hydro-popup-table"><tr><th>Device</th><th>From</th><th>To</th></tr>${body}</table>`;
   }
 
+  /* Overlapping markers collapse into a hub and fan out as petals.
+     Same screen-space flower as the DAQshboard map. */
+  const FLOWER_OVERLAP_PX = 20;
+  const FLOWER_PETALS_PER_RING = 10;
+  const FLOWER_COLLAPSE_DELAY_MS = 320;
+  const severityRank = { red: 3, yellow: 2, green: 1, inactive: 0 };
+  const placed = [];
+  const flower = {
+    expandedCluster: null,
+    stickyCluster: null,
+    collapseTimer: null,
+    clusterByCode: {},
+    hubByCluster: {},
+    expandedOffsets: {},
+    collapsedOffsets: {}
+  };
+
+  function markerIcon(color) {
+    return L.divIcon({
+      className: "hydro-map-icon",
+      html: `<span class="hydro-map-marker" style="background:${esc(color)}"><span class="hydro-map-marker-count"></span></span>`,
+      iconSize: [22, 22],
+      iconAnchor: [11, 11],
+      popupAnchor: [0, -14]
+    });
+  }
+
+  function visibleSites() {
+    return placed.filter(function (item) { return map.hasLayer(item.layer); });
+  }
+
+  function clusterOverlapping(points) {
+    const parent = points.map(function (_, i) { return i; });
+    function root(i) {
+      while (parent[i] !== i) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+      }
+      return i;
+    }
+    for (let a = 0; a < points.length; a += 1) {
+      for (let b = a + 1; b < points.length; b += 1) {
+        const dx = points[a].x - points[b].x;
+        const dy = points[a].y - points[b].y;
+        if (Math.sqrt(dx * dx + dy * dy) > FLOWER_OVERLAP_PX) continue;
+        const rootA = root(a);
+        const rootB = root(b);
+        if (rootA !== rootB) parent[rootB] = rootA;
+      }
+    }
+    const clusters = {};
+    points.forEach(function (point, i) {
+      const key = root(i);
+      if (!clusters[key]) clusters[key] = [];
+      clusters[key].push(point);
+    });
+    return Object.keys(clusters).map(function (key) { return clusters[key]; });
+  }
+
+  function petalRadius(count, ring) {
+    const base = count <= 4 ? 13 : (count <= 8 ? 17 : 21);
+    return base + ring * 16;
+  }
+
+  function clusterCentroid(members) {
+    let x = 0;
+    let y = 0;
+    members.forEach(function (member) {
+      x += member.x;
+      y += member.y;
+    });
+    return { x: x / members.length, y: y / members.length };
+  }
+
+  function layoutFlowerCollapsed(members, offsets) {
+    const center = clusterCentroid(members);
+    members.forEach(function (member) {
+      offsets[member.code] = {
+        dx: Math.round(center.x - member.x),
+        dy: Math.round(center.y - member.y)
+      };
+    });
+  }
+
+  function layoutFlowerExpanded(members, offsets) {
+    const count = members.length;
+    const center = clusterCentroid(members);
+    const ordered = members.slice().sort(function (one, two) {
+      return Math.atan2(one.y - center.y, one.x - center.x) -
+        Math.atan2(two.y - center.y, two.x - center.x);
+    });
+    const rings = Math.ceil(count / FLOWER_PETALS_PER_RING);
+    const perRing = Math.ceil(count / rings);
+    ordered.forEach(function (member, position) {
+      const ring = Math.floor(position / perRing);
+      const slot = position % perRing;
+      const slots = Math.min(perRing, count - ring * perRing);
+      const angle = (2 * Math.PI * slot) / slots - Math.PI / 2;
+      const radius = petalRadius(count, ring);
+      offsets[member.code] = {
+        dx: Math.round(center.x + radius * Math.cos(angle) - member.x),
+        dy: Math.round(center.y + radius * Math.sin(angle) - member.y)
+      };
+    });
+  }
+
+  function recomputeFlowerLayout() {
+    const expanded = {};
+    const collapsed = {};
+    const byCode = {};
+    const hubByCluster = {};
+    const zoom = map.getZoom();
+    const points = visibleSites().map(function (item) {
+      const point = map.project([item.lat, item.lon], zoom);
+      return { code: item.code, x: point.x, y: point.y, item: item };
+    });
+    clusterOverlapping(points).forEach(function (members) {
+      const codes = members.map(function (member) { return member.code; }).sort();
+      const clusterId = codes.join("|");
+      hubByCluster[clusterId] = codes[0];
+      members.forEach(function (member) { byCode[member.code] = clusterId; });
+      if (members.length === 1) {
+        expanded[members[0].code] = { dx: 0, dy: 0 };
+        collapsed[members[0].code] = { dx: 0, dy: 0 };
+        return;
+      }
+      layoutFlowerExpanded(members, expanded);
+      layoutFlowerCollapsed(members, collapsed);
+    });
+    flower.clusterByCode = byCode;
+    flower.hubByCluster = hubByCluster;
+    flower.expandedOffsets = expanded;
+    flower.collapsedOffsets = collapsed;
+    if (flower.stickyCluster && !hubByCluster[flower.stickyCluster]) flower.stickyCluster = null;
+    if (flower.expandedCluster && !hubByCluster[flower.expandedCluster]) flower.expandedCluster = null;
+  }
+
+  function isFlowerExpanded(clusterId) {
+    return !!clusterId && (flower.expandedCluster === clusterId || flower.stickyCluster === clusterId);
+  }
+
+  function flowerOffset(code) {
+    const clusterId = flower.clusterByCode[code];
+    const table = isFlowerExpanded(clusterId) ? flower.expandedOffsets : flower.collapsedOffsets;
+    return table[code] || { dx: 0, dy: 0 };
+  }
+
+  function flowerSize(code) {
+    const clusterId = flower.clusterByCode[code];
+    if (!clusterId) return 1;
+    let size = 0;
+    Object.keys(flower.clusterByCode).forEach(function (other) {
+      if (flower.clusterByCode[other] === clusterId) size += 1;
+    });
+    return size;
+  }
+
+  function flowerRole(code) {
+    const clusterId = flower.clusterByCode[code];
+    const size = flowerSize(code);
+    if (!clusterId || size < 2) return { hub: false, hidden: false, count: 1 };
+    const expanded = isFlowerExpanded(clusterId);
+    const isHub = flower.hubByCluster[clusterId] === code;
+    return {
+      hub: !expanded && isHub,
+      hidden: !expanded && !isHub,
+      count: size
+    };
+  }
+
+  function clusterColor(code) {
+    const clusterId = flower.clusterByCode[code];
+    let worst = null;
+    placed.forEach(function (item) {
+      if (flower.clusterByCode[item.code] !== clusterId) return;
+      if (!worst || severityRank[item.status] > severityRank[worst.status]) worst = item;
+    });
+    return worst ? worst.color : statusColor.inactive;
+  }
+
+  function refreshMarkerFlowers() {
+    if (!map.getSize().x) return;
+    recomputeFlowerLayout();
+    placed.forEach(function (item) {
+      const icon = item.marker._icon;
+      if (!icon) return;
+      const offset = flowerOffset(item.code);
+      const role = flowerRole(item.code);
+      const color = role.hub ? clusterColor(item.code) : item.color;
+      const dot = icon.querySelector(".hydro-map-marker");
+      if (dot) {
+        dot.style.background = color;
+        dot.classList.toggle("is-flower-hub", role.hub);
+        dot.classList.toggle("is-flower-hidden", role.hidden);
+        dot.classList.toggle("is-light", color === statusColor.yellow);
+        const count = dot.querySelector(".hydro-map-marker-count");
+        if (count) count.textContent = role.hub ? String(role.count) : "";
+      }
+      icon.style.marginLeft = offset.dx + "px";
+      icon.style.marginTop = offset.dy + "px";
+      icon.style.opacity = role.hidden ? "0" : "1";
+      icon.style.pointerEvents = role.hidden ? "none" : "";
+      item.marker.setZIndexOffset(role.hidden ? -1000 : (role.hub ? 300 : 100));
+      const popup = item.marker.getPopup();
+      if (popup) popup.options.offset = L.point(offset.dx, offset.dy);
+    });
+  }
+
+  function expandFlower(clusterId, sticky) {
+    if (!clusterId) return;
+    if (flower.collapseTimer) {
+      window.clearTimeout(flower.collapseTimer);
+      flower.collapseTimer = null;
+    }
+    flower.expandedCluster = clusterId;
+    if (sticky) flower.stickyCluster = clusterId;
+    refreshMarkerFlowers();
+  }
+
+  function clearFlower() {
+    if (flower.collapseTimer) {
+      window.clearTimeout(flower.collapseTimer);
+      flower.collapseTimer = null;
+    }
+    if (!flower.expandedCluster && !flower.stickyCluster) return;
+    flower.expandedCluster = null;
+    flower.stickyCluster = null;
+    map.closePopup();
+    refreshMarkerFlowers();
+  }
+
+  function scheduleFlowerCollapse(clusterId) {
+    if (flower.stickyCluster === clusterId) return;
+    if (flower.collapseTimer) window.clearTimeout(flower.collapseTimer);
+    flower.collapseTimer = window.setTimeout(function () {
+      if (flower.stickyCluster === clusterId) return;
+      if (flower.expandedCluster === clusterId) {
+        flower.expandedCluster = null;
+        refreshMarkerFlowers();
+      }
+    }, FLOWER_COLLAPSE_DELAY_MS);
+  }
+
+  function openSitePopup(item) {
+    const clusterId = flower.clusterByCode[item.code];
+    const size = flowerSize(item.code);
+    if (clusterId && size > 1 && !isFlowerExpanded(clusterId)) {
+      expandFlower(clusterId, true);
+      return;
+    }
+    if (clusterId && size > 1) flower.stickyCluster = clusterId;
+    item.marker.openPopup();
+  }
+
   sites.forEach(function (site) {
     if (site.lat == null || site.lon == null || Number.isNaN(Number(site.lat)) || Number.isNaN(Number(site.lon))) return;
     const isActive = site.any_active;
-    const color = isActive ? (statusColor[site.status] || statusColor.green) : statusColor.inactive;
+    const status = isActive ? (site.status || "green") : "inactive";
+    const color = statusColor[status] || statusColor.green;
     const cleanName = String(site.locationName || site.siteCode).replace(/Hydrophone [A-Z]/g, "Hydrophone Array");
     const deployments = site.deployments || [];
     const activeRows = deployments.filter(function (row) { return !row.end; });
@@ -224,15 +479,13 @@ yield container;
       return (b.end || "").localeCompare(a.end || "");
     });
     const depth = (site.depth == null || Number.isNaN(Number(site.depth))) ? "—" : `${site.depth} m`;
-
-    const marker = L.circleMarker([site.lat, site.lon], {
-      radius: 8,
-      fillColor: color,
-      color: "white",
-      weight: 2,
-      fillOpacity: 0.9
-    })
-    .bindPopup(`
+    const layer = isActive ? activeLayer : inactiveLayer;
+    const marker = L.marker([site.lat, site.lon], {
+      icon: markerIcon(color),
+      title: cleanName,
+      keyboard: true
+    });
+    marker.bindPopup(`
       <div style="font-family: sans-serif;">
         <b style="font-size: 1.1em;">${esc(cleanName)}</b><br>
         <span style="color: #666; font-size: 0.9em;">${esc(site.siteCode)}</span>
@@ -241,13 +494,31 @@ yield container;
         ${currentBlock(activeRows)}
         ${previousBlock(previousRows)}
       </div>
-    `, { className: "hydro-site-popup", minWidth: 400, maxWidth: 460, maxHeight: 320 });
-
-    if (isActive) {
-      marker.addTo(activeLayer);
-    } else {
-      marker.addTo(inactiveLayer);
-    }
+    `, { className: "hydro-site-popup", minWidth: 400, maxWidth: 460, maxHeight: 320, autoPan: true });
+    marker.off("click", marker._openPopup);
+    const item = {
+      marker: marker,
+      lat: Number(site.lat),
+      lon: Number(site.lon),
+      code: site.siteCode,
+      color: color,
+      status: status,
+      layer: layer
+    };
+    marker.on("mouseover", function () {
+      const clusterId = flower.clusterByCode[item.code];
+      if (clusterId && flowerSize(item.code) > 1) expandFlower(clusterId, false);
+    });
+    marker.on("mouseout", function () {
+      const clusterId = flower.clusterByCode[item.code];
+      if (clusterId) scheduleFlowerCollapse(clusterId);
+    });
+    marker.on("click", function (event) {
+      L.DomEvent.stopPropagation(event);
+      openSitePopup(item);
+    });
+    marker.addTo(layer);
+    placed.push(item);
   });
 
   const overlays = {
@@ -256,6 +527,18 @@ yield container;
   };
 
   L.control.layers(null, overlays, { collapsed: false }).addTo(map);
+
+  map.on("zoomstart", function () { container.classList.add("is-zooming"); });
+  map.on("zoomend", function () {
+    container.classList.remove("is-zooming");
+    requestAnimationFrame(refreshMarkerFlowers);
+  });
+  map.on("overlayadd overlayremove", refreshMarkerFlowers);
+  map.on("click", clearFlower);
+  map.whenReady(function () {
+    refreshMarkerFlowers();
+    window.setTimeout(refreshMarkerFlowers, 0);
+  });
 }
 ```
 
