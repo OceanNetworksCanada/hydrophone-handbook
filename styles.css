@@ -176,6 +176,66 @@ figcaption i {
   color: #e67e5f;
 }
 
+.hydro-map .leaflet-marker-icon {
+  transition: margin 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease;
+}
+
+.hydro-map.is-zooming .leaflet-marker-icon {
+  transition: none;
+}
+
+.hydro-map-icon {
+  background: none !important;
+  border: 0 !important;
+}
+
+.hydro-map-marker {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -50%);
+  transition: width 0.32s ease, height 0.32s ease, border-width 0.32s ease;
+}
+
+.hydro-map-marker.is-flower-hub {
+  width: 22px;
+  height: 22px;
+  border-width: 3px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 1px 4px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.hydro-map-marker.is-flower-hidden {
+  opacity: 0;
+}
+
+.hydro-map-marker-count {
+  display: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: #fff;
+  font: 700 10px/1 system-ui, sans-serif;
+  text-shadow: 0 0 2px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+
+.hydro-map-marker.is-flower-hub .hydro-map-marker-count {
+  display: block;
+}
+
+.hydro-map-marker.is-light .hydro-map-marker-count {
+  color: #1e293b;
+  text-shadow: none;
+}
+
 .hydro-site-popup .leaflet-popup-content {
   max-height: 320px;
   margin: 14px 18px;
