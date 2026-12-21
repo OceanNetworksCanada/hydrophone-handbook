@@ -140,10 +140,10 @@ Also, the sound levels have been processed to improve audio quality. For a bette
 ::: {.sound-card}
 ::: {.sound-card-body}
 <p class="sound-card-title">Dolphins</p>
-<p class="sound-card-caption">Holyrood, NL</p>
+<p class="sound-card-caption">Conception Bay, NL</p>
 :::
 ::: {.sound-card-visual}
-![Spectrogram of dolphin clicks at Holyrood.](../images/ICLISTENHF7079_20261010T032000.000Z-spect.png){lightbox=true group="sound-gallery"}
+![Spectrogram of dolphin clicks at Conception Bay.](../images/ICLISTENHF7079_20261010T032000.000Z-spect.png){lightbox=true group="sound-gallery"}
 :::
 ```{=html}
 <audio class="listen-audio" controls preload="metadata">
